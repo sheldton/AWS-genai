@@ -14,8 +14,8 @@ Each module comes in two forms:
 > - This is **not an official AWS training product**, and AWS does not maintain it. It is companion material for the
 >   course. Slide numbers in the guides refer to the course deck of that module.
 > - **All data is fictional**: AnyCompany Insurance, its customers, policies, claims, calls and documents.
-> - The notebooks were run end to end in **us-east-1 in October 2026**; the values under "Expect" in the guides are
->   ranges from those runs. Models are not deterministic — your numbers will differ, and some ✗ marks in the outputs
+> - The notebooks were run end to end in **us-east-1 in October 2026**, and modules 1, 3 and 8 again in December 2026
+>   after the test account's quotas were lowered; the values under "Expect" in the guides are ranges from those runs. Models are not deterministic — your numbers will differ, and some ✗ marks in the outputs
 >   are the finding a demo is about (the guides say which). Console page and button names were not clicked through
 >   one by one (the state behind each step was checked through the API), so a label may differ from what you see.
 > - The demos create real resources in your account and cost money (cents per run; see each guide). Use a **sandbox
@@ -65,7 +65,8 @@ git clone https://github.com/sheldton/AWS-genai.git && cd AWS-genai
 Each notebook creates what it needs in **§0** (it reuses resources with the same name if they exist) and deletes
 everything in its **Cleanup** section at the end. A few take time in §0: module 5 (≈ 4–5 min, AgentCore Memory),
 module 9 (starts two evaluation jobs that need 10–30 min — run §0 first, the rest later), module 10 (≈ 3½ min,
-CloudFormation stack). If you want to do Part 2 in the console after Part 1, run every cell **above** Cleanup instead of
+CloudFormation stack). Small on-demand quotas slow some cells down: the notebooks pace or repeat throttled calls
+rather than fail, and module 3's first run can take up to about 15 minutes (it caches its results for the next run). If you want to do Part 2 in the console after Part 1, run every cell **above** Cleanup instead of
 *Run All*, and run the cleanup afterwards.
 
 Run a whole notebook from the terminal (including the cleanup) and see the slow cells:

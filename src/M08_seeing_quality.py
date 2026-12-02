@@ -698,6 +698,7 @@ print("state:", cw.describe_alarms(AlarmNames=[ALARM])["MetricAlarms"][0]["State
 # look-back window of several minutes** — after a re-run it may still be in ALARM on the previous run's datapoint, so
 # the wait accepts only an evaluation of *this* run's minute (and resets a stale ALARM once with `SetAlarmState`). If
 # CloudWatch is slow, the cell prints ⚠ after 3 minutes and the demo carries on — nothing below needs the alarm.
+# The cell first works out this run's rate: at or below 20 % the alarm *should* stay OK, so it doesn't wait.
 #
 # > 🔑 **Key code** — `put_log_events(...)` is the only write: the metrics come out of those log lines. To know *which*
 # > minute the alarm judged, `alarm_on_this_run` reads `StateReasonData` → `evaluatedDatapoints[].timestamp` and
@@ -726,13 +727,21 @@ def alarm_on_this_run() -> str:
         return "ALARM on an older datapoint"
     return a["StateValue"]
 
-try:
-    m.wait_for(alarm_on_this_run, until=lambda s: s == "ALARM" or s, timeout=180, every=5, label="alarm")
-    print(cw.describe_alarms(AlarmNames=[ALARM])["MetricAlarms"][0]["StateReason"])
-    print(f"✓ quality alarm fired on this run's scores, {time.time() - t0:.0f} s after they were written")
-except TimeoutError:                     # a slow evaluation must not stop the demo: the logs below don't need the alarm
-    print(f"⚠ the alarm has not evaluated this run's minute after {time.time() - t0:.0f} s - CloudWatch is slow today. "
-          "Carry on; check the alarm's History in a few minutes (Part 2 step 5).")
+# ▶ KEY: know what the alarm SHOULD do before waiting for it - an alarm that stays OK can be right
+RATE = 100 * sum(json.loads(e["message"])["Ungrounded"] for e in EVENTS) / len(EVENTS)
+print(f"answers flagged as ungrounded in this run: {RATE:.0f} % (the alarm fires above 20 %)")
+if RATE <= 20:
+    print("– the alarm correctly stays OK: the grounding check flagged too few answers. If wrong answers were missed "
+          "above, the alarm cannot see them either - it is only as good as its detector. To sample v2 again, "
+          "re-run §2 from the cell that generates the answers.")
+else:
+    try:
+        m.wait_for(alarm_on_this_run, until=lambda s: s == "ALARM" or s, timeout=180, every=5, label="alarm")
+        print(cw.describe_alarms(AlarmNames=[ALARM])["MetricAlarms"][0]["StateReason"])
+        print(f"✓ quality alarm fired on this run's scores, {time.time() - t0:.0f} s after they were written")
+    except TimeoutError:                     # a slow evaluation must not stop the demo: the logs below don't need the alarm
+        print(f"⚠ the alarm has not evaluated this run's minute after {time.time() - t0:.0f} s - CloudWatch is slow today. "
+              "Carry on; check the alarm's History in a few minutes (Part 2 step 5).")
 
 # %% [markdown]
 # Metrics page someone; **logs** tell them why. The EMF lines are ordinary log events, so the on-call engineer can list

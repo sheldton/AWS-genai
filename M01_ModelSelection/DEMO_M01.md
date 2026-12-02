@@ -3,7 +3,7 @@
 
 **Accompanies:** course deck module 1 (Foundation Model Selection and Configuration), slides 7–45, with slides 60–69 for the cost section · **Services used:** Amazon Bedrock (Converse / ConverseStream; Nova Micro, Nova 2 Lite, Nova Pro, Llama 3.3 70B, Mistral Large 3, gpt-oss-120b), AWS AppConfig (+ AppConfigData), optionally Bedrock prompt routers in the console · **Cost per run:** ≈ $0.01 (≈ 80 model calls ≈ $0.006, plus a few AppConfig deployments) · **Duration:** notebook ≈ 20 min, console ≈ 15 min · **Prep:** none beyond §0 (≈ 2 s); the notebook creates its AppConfig application itself in the first cell of §2
 
-> **How this guide was verified.** The notebook was run end to end, live, in us-east-1 in October 2026; every **Expect** below is a range measured over several of those runs. The console steps in Part 2 were checked through the equivalent API calls (the models, inference profiles and AppConfig objects exist and behave as described), but the console pages, fields and buttons were **not** clicked through — labels may differ slightly from what you see. Model answers vary from run to run, so treat every number as a range, not a target.
+> **How this guide was verified.** The notebook was run end to end, live, in us-east-1 in October 2026 and again in December 2026 after lower quotas (§1 changed); every **Expect** below is a range measured over several of those runs. The console steps in Part 2 were checked through the equivalent API calls (the models, inference profiles and AppConfig objects exist and behave as described), but the console pages, fields and buttons were **not** clicked through — labels may differ slightly from what you see. Model answers vary from run to run, so treat every number as a range, not a target.
 
 **Reading the notebook.** The lines worth studying carry a `# ▶ KEY` comment, and every section uses the same four boxes: 💡 **Concept** (the idea before the code), 🔑 **Key code** (where to look), 📊 **How to read this** (how to interpret the output) and ✅ **Takeaway** (the one sentence to keep). A **Summary** table at the end lists what you built.
 
@@ -24,13 +24,13 @@
    Open [`../notebooks/M01_evaluate_abstract_protect.ipynb`](../notebooks/M01_evaluate_abstract_protect.ipynb) with the kernel **MLAIDP (Python 3.12)**.
 2. **Credentials:** the notebook uses the standard AWS credential chain in **us-east-1**. If you use a named profile, set `AWS_PROFILE` before starting Jupyter. Your identity needs Bedrock invoke rights and AppConfig / AppConfigData create, deploy, read and delete rights.
 3. **Model access** (Bedrock → Model access, us-east-1): `us.amazon.nova-micro-v1:0`, `us.amazon.nova-2-lite-v1:0`, `us.amazon.nova-pro-v1:0`, `us.meta.llama3-3-70b-instruct-v1:0`, `mistral.mistral-large-3-675b-instruct`, `openai.gpt-oss-120b-1:0`. For the optional prompt router in Part 2 also Llama 3.1 8B and 70B. No step needs Anthropic Claude.
-4. **Quotas:** the 72-call evaluation runs four calls at a time to stay inside small on-demand quotas. If your account is shared with other running notebooks you may see throttling errors (see §1).
+4. **Quotas:** the 72-call evaluation runs four calls at a time. Small on-demand quotas still throttle some models (in the test account Llama 3.3 70B had 8 requests per minute); the notebook waits and repeats a throttled attempt **outside the latency timer** and prints how many attempts it repeated (see §1).
 5. **Do not use Run All.** The last section is the cleanup; Part 2 step 5 needs the AppConfig application the notebook creates.
 
 §0 prints a banner with your account (shortened), the Region and a run id. It takes about 2 s.
 
 ## Part 1 — the notebook
-In total the cells take about 2 minutes of compute; two cells in §2 wait on purpose (≈ 27 s and ≈ 55 s) and print nothing until they finish.
+In total the cells take about 2 minutes of compute (≈ 2–2½ min with small quotas); two cells in §2 wait on purpose (≈ 27 s and ≈ 55 s) and print nothing until they finish.
 
 ### §1 An evaluation harness: measure, don't guess · slides 7–14
 **What the code does:** defines twelve support-desk tasks for AnyCompany Insurance — four email classifications, three field extractions, three amounts computed from a short home-policy summary, a deadline question and a question the policy does not answer. Every task has a **grader written in code** (first word for labels, last number for amounts, exact JSON fields). `converse_measured` sends one prompt through **ConverseStream**, records the time to the first text chunk and the total time, and reads the token usage from the final `metadata` event. Then all 12 tasks run on all 6 models — 72 calls, four in parallel.
@@ -39,10 +39,11 @@ In total the cells take about 2 minutes of compute; two cells in §2 wait on pur
 - The same `converse_stream(...)` call works unchanged for Amazon, Meta, Mistral AI and OpenAI models. That uniform request shape is what makes the gateway in §2 possible.
 - TTFT and total latency are different numbers: a chat window "feels" the first token, a batch job only cares about the total.
 - If you cannot write a grader for a task, you need a judge model instead (module 9).
+- A quota wait is not model latency. The SDK's built-in retries would hide throttling inside the measured time (in testing that turned Llama's p95 from ≈ 0.6 s into ≈ 16 s), so `run_one` times single attempts and waits between them off the clock.
 
-**Key code to read:** in `converse_measured`, the three `# ▶ KEY` lines — the single `converse_stream(...)` call where only `modelId` differs between providers, the first `contentBlockDelta` that stops the TTFT clock, and the `metadata` event at the end of the stream that carries the token counts you turn into dollars. Also read `check`: for amounts it takes the *last* number in the answer, because models often show intermediate results first.
+**Key code to read:** in `converse_measured`, the three `# ▶ KEY` lines — the single `converse_stream(...)` call where only `modelId` differs between providers, the first `contentBlockDelta` that stops the TTFT clock, and the `metadata` event at the end of the stream that carries the token counts you turn into dollars. In `run_one`, see how a client without SDK retries times one attempt, and how a throttled attempt is counted in `THROTTLED` and waited out before the timer starts again. Also read `check`: for amounts it takes the *last* number in the answer, because models often show intermediate results first.
 
-**Expect:** one Nova Micro call ≈ 450–650 ms with ≈ 66 input tokens; the 72 calls finish in ≈ 10–11 s.
+**Expect:** one Nova Micro call ≈ 450–650 ms with ≈ 66 input tokens; the 72 calls finish in ≈ 36–40 s at small quotas (≈ 10–11 s without throttling), with a line such as "attempts throttled and repeated (not timed): {'Llama 3.3 70B': 13–14}".
 
 ### The scorecard, significance and the Pareto frontier · slides 11, 21–22
 **What the code does:** builds a scorecard per model (correct / 12, accuracy, **Wilson 95 % interval**, TTFT p50, latency p50/p95, $ per 1,000 tasks, failed task ids); runs an exact **McNemar** test between the best model and the cheapest model within two tasks of it; plots accuracy against cost and marks dominated models; lists, per task kind, the models that got every task of that kind right, cheapest first.
@@ -56,7 +57,7 @@ In total the cells take about 2 minutes of compute; two cells in §2 wait on pur
 **Key code to read:** `wilson` (a score interval that stays inside 0–100 % even at 12/12), `mcnemar_exact` (counts only the tasks on which the two models disagree and asks how likely that split is if both were equally good) and `pareto` (keeps a model only if no other model is both cheaper and at least as accurate). These cells carry no `# ▶ KEY` markers — they are short enough to read whole.
 
 **Expect (several runs):**
-- gpt-oss-120b 12/12 (≈ $0.08–0.09 per 1k tasks, latency p95 1.5–2 s — it reasons before answering); Mistral Large 3 10–11/12; Llama 3.3 70B 10/12; Nova Pro 9/12; Nova Micro 7–8/12 (≈ $0.005 per 1k, misses extraction and math); Nova 2 Lite ≈ 7/12.
+- gpt-oss-120b 12/12 (≈ $0.08–0.09 per 1k tasks, latency p95 1.1–2 s — it reasons before answering); Mistral Large 3 10–11/12; Llama 3.3 70B 9–10/12 (p50 ≈ 340–370 ms); Nova Pro 9/12; Nova Micro 7–8/12 (≈ $0.005 per 1k, misses extraction and math); Nova 2 Lite ≈ 7/12.
 - McNemar p = 0.5–1.0 and the line **"✗ not significant"**. That ✗ is the intended finding, not a bug: twelve tasks cannot separate the top models.
 - 2–3 models on the frontier. Usually only gpt-oss gets all three math tasks; T9 (the jewelry cap) is missed by every other model.
 - The cheapest all-correct model for *extract* changes between runs (gpt-oss-120b or Llama 3.3 70B).
@@ -134,7 +135,7 @@ More questions in the notebook: why retry twice before failing over, not five ti
    <details><summary>Answer</summary>It signals a bug in your request. The next provider would reject it too, and you would pay for the extra calls and latency.</details>
 
 ## Part 2 — the same in the console
-The same story without code. If you want to see the routing table in step 5, **run every cell above Cleanup first; don't use Run All** (≈ 1¾ min). Region: us-east-1.
+The same story without code. If you want to see the routing table in step 5, **run every cell above Cleanup first; don't use Run All** (≈ 2 min). Region: us-east-1.
 
 1. **Model catalog.** Amazon Bedrock → **Model catalog**. Filter *Providers*: Amazon, Meta, Mistral AI, OpenAI; *Modality*: Text.
    **Expect:** Nova models, Llama 3.3 70B, Mistral Large 3 and gpt-oss are listed. There are close to a hundred serverless models — the hard part is choosing well, not finding one.

@@ -157,21 +157,36 @@ print(converse_measured(m.NOVA_MICRO, TASKS[1][2]))
 # Now every task on every model — 72 calls, four at a time (the on-demand quotas of a new account are small).
 # An error is recorded as a failed task instead of stopping the run: in a real evaluation a model that throttles or
 # rejects a request *is* a worse choice, and the scorecard should show it.
+#
+# > 🔑 **Key code** — **quota waits must not be timed.** Some models have small request quotas (Service Quotas). If the
+# > SDK retried a throttled call silently, the waiting would be reported as *model* latency and the scorecard would
+# > blame the wrong thing. So every timed call is a **single attempt** (`bare_client`); a throttled attempt waits
+# > *outside* the timer and starts a fresh measurement. The last line says how many attempts were throttled.
 
 # %%
-def run_one(pair):
+one_shot = m.bare_client("bedrock-runtime")                 # no SDK retries: one timed call = one attempt
+TRANSIENT = {"throttlingexception", "serviceunavailableexception", "internalserverexception"}
+THROTTLED = Counter()
+
+def run_one(pair, attempts: int = 12):
     model_id, (tid, kind, prompt, expected, checker) = pair
-    try:
-        r = converse_measured(model_id, prompt)
-        return {"model": model_id, "task": tid, "kind": kind, "ok": check(checker, expected, r["text"]), **r}
-    except ClientError as e:
-        return {"model": model_id, "task": tid, "kind": kind, "ok": False, "text": m.error_code(e),
-                "ttft_ms": None, "latency_ms": None, "usage": {}, "usd": 0.0}
+    for attempt in range(attempts):
+        try:
+            r = converse_measured(model_id, prompt, client=one_shot)
+            return {"model": model_id, "task": tid, "kind": kind, "ok": check(checker, expected, r["text"]), **r}
+        except ClientError as e:
+            if m.error_code(e).lower() not in TRANSIENT or attempt == attempts - 1:
+                return {"model": model_id, "task": tid, "kind": kind, "ok": False, "text": m.error_code(e),
+                        "ttft_ms": None, "latency_ms": None, "usage": {}, "usd": 0.0}
+            THROTTLED[m.model_name(model_id)] += 1
+            # ▶ KEY: wait for quota OUTSIDE the timer - the next attempt is a fresh measurement
+            time.sleep(min(15, 2 ** attempt) * random.uniform(0.5, 1))
 
 t0 = time.time()
 with ThreadPoolExecutor(4) as pool:
     RESULTS = list(pool.map(run_one, [(mod, t) for t in TASKS for mod in MODELS]))
-print(f"{len(RESULTS)} calls in {time.time() - t0:.0f} s")
+print(f"{len(RESULTS)} calls in {time.time() - t0:.0f} s · attempts throttled and repeated (not timed): "
+      f"{dict(THROTTLED) or 'none'}")
 
 # %% [markdown]
 # ### The scorecard — with error bars

@@ -3,7 +3,7 @@
 
 **Accompanies:** course deck module 3 (Vector Databases and Retrieval Augmentation), slides 6–45, with slides 50 and 59 for the cost section · **Services used:** Amazon Bedrock (Titan Text Embeddings V2, Cohere Rerank 3.5; in the console also Knowledge Bases and Nova Pro), Amazon S3 Vectors, Amazon S3 · **Cost per run:** ≈ $0.05 (23 rerank calls × $0.002; embeddings and S3 Vectors < $0.001) · **Duration:** notebook ≈ 20 min, console ≈ 15 min · **Prep:** §0 + §0 Prep (≈ 10 s: uploads the three documents); the S3 Vectors bucket is created in the first cell of §2
 
-> **How this guide was verified.** The notebook was run end to end, live, in us-east-1 in October 2026; every **Expect** below is a range measured over several of those runs (the retrieval scores were identical in every run). The console steps in Part 2 were checked through the equivalent API calls (a Knowledge Base on the same documents, S3 Vectors storage, Titan V2, default chunking — ingestion, filter, reranking and query decomposition behave as described), but the console pages, fields and buttons — including the quick-create flow — were **not** clicked through, so labels may differ slightly from what you see. Generated answers vary from run to run.
+> **How this guide was verified.** The notebook was run end to end, live, in us-east-1 in October 2026; every **Expect** below is a range measured over several of those runs (the retrieval scores were identical in every run). It was run again in December 2026, after the test account's rerank quota fell from 25 to 3 requests per minute; the notebook now paces its embedding calls too and caches results on disk (§1, §4). The console steps in Part 2 were checked through the equivalent API calls (a Knowledge Base on the same documents, S3 Vectors storage, Titan V2, default chunking — ingestion, filter, reranking and query decomposition behave as described), but the console pages, fields and buttons — including the quick-create flow — were **not** clicked through, so labels may differ slightly from what you see. Generated answers vary from run to run.
 
 **Reading the notebook.** The lines worth studying carry a `# ▶ KEY` comment, and every section uses the same four boxes: 💡 **Concept** (the idea before the code), 🔑 **Key code** (where to look), 📊 **How to read this** (how to interpret the output) and ✅ **Takeaway** (the one sentence to keep). A **Summary** table at the end lists what you built.
 
@@ -24,13 +24,13 @@
    Open [`../notebooks/M03_build_and_measure_retrieval.ipynb`](../notebooks/M03_build_and_measure_retrieval.ipynb) with the kernel **MLAIDP (Python 3.12)**.
 2. **Credentials:** the notebook uses the standard AWS credential chain in **us-east-1**. If you use a named profile, set `AWS_PROFILE` before starting Jupyter. Your identity needs Bedrock invoke and rerank rights, S3 and S3 Vectors create / write / query / delete rights, and for Part 2 the right to create a Knowledge Base and an IAM service role.
 3. **Model access** (Bedrock → Model access, us-east-1): `amazon.titan-embed-text-v2:0` and `cohere.rerank-v3-5:0`; for Part 2 also `us.amazon.nova-pro-v1:0`. No step needs Anthropic Claude.
-4. **Quotas:** Cohere Rerank 3.5 has its own on-demand quota (requests per minute, in Service Quotas). In the test account it was **25 requests per minute**, so the notebook reads the quota and **paces its rerank calls** to stay just under it — the §4 cell takes about a minute because of that pacing, not because the service is slow. Don't run the notebook twice within a minute, and expect a slower cell if something else in your account is using rerank at the same time.
+4. **Quotas and the cache:** Cohere Rerank 3.5 and Titan Text Embeddings V2 have their own on-demand quotas (requests per minute, in Service Quotas). In the test account rerank had **25 requests per minute** in October 2026 and **3** in December 2026. The notebook reads both quotas and **paces its calls** to 90 % of them, so the **first run on a computer can take up to about 15 minutes** at quotas that small — the waiting is the pacing, not a slow service. Every embedding and rerank result is stored with its measured latency in `notebooks/.m03_cache.jsonl`, so later runs take seconds. Delete that file to measure everything again; one rerank example in §4 is always a live call, so leave a minute between runs of that cell.
 5. **Do not use Run All.** The last cells are the cleanup, and Part 2 reads the documents bucket the notebook creates.
 
 §0 prints a banner with your account (shortened), the Region and a run id; §0 Prep uploads the documents to `s3://mlaidp2-m03-docs-<run id>/docs/`. The corpus is in [`../assets/m03_docs/`](../assets/m03_docs/) plus [`../assets/m03_motor_policy_wording_MP-2026.txt`](../assets/m03_motor_policy_wording_MP-2026.txt).
 
 ## Part 1 — the notebook
-In total the cells take about 1.5 minutes of compute; one minute of that is the paced rerank cell in §4.
+In total the cells take about 15 seconds when the cache is filled. The first run is paced to your quotas: about 1.5 minutes at 25 rerank requests per minute, up to about 15 minutes at 3.
 
 ### §0 Prep — the corpus · slides 6–8
 **What the code does:** uploads three documents for the AnyCompany Insurance support desk — the home policy wording and the agents' claims manual (product `home`) and a motor policy wording (product `motor`) — each with a `.metadata.json` sidecar, the format a Bedrock Knowledge Base reads in Part 2. The notebook itself works on the local copies.
@@ -53,6 +53,7 @@ In total the cells take about 1.5 minutes of compute; one minute of that is the 
 - In `fixed_chunks`, the step `size - overlap`: neighbouring chunks share `overlap` words.
 - In `structure_chunks`, the line that writes the contextual header `[document › section]` into each new chunk.
 - In `embed`, the Titan V2 request body (`dimensions` and `normalize`) and the token counter read from the response, metered per stage.
+- `RateLimiter` and `cached_call`: the pacer is set from the account's real quota, the waiting happens before the timer starts, and a result is stored under a hash of the model and the full request together with the latency of the live call that produced it.
 - In `semantic_chunks`, the percentile cut-off; and `keeps_together`, which asks whether *one* chunk holds every phrase of a fact — the check behind the ✓/✗ columns.
 
 **Expect (deterministic):** fixed 42 chunks (mean ≈ 324 characters), structure 43 (mean ≈ 342, max ≈ 830), semantic 37 (mean ≈ 316). R7 + its rule in one chunk: fixed ✓, structure ✓, **semantic ✗** (it splits the status-code list). Semantic chunking used 2,724 embedding tokens.
@@ -115,17 +116,18 @@ More questions in the notebook: what does the wrong-product count cost you in to
 **Key code to read:**
 - The `tokenize` regex that keeps identifiers such as `7.3.2` and `bil-dup` as single tokens, and the BM25 scoring line: idf × saturated term frequency, normalised by chunk length.
 - In `rrf`, `fused[key] += 1 / (k + rank + 1)` — the whole algorithm; only ranks count.
-- The Service Quotas read and `RateLimiter.wait`, which reserves the next slot while holding the lock and sleeps after releasing it.
+- `rerank_pacer`, set in §1 from the Service Quotas read, and `RateLimiter.wait`, which reserves the next slot while holding the lock and sleeps after releasing it.
+- `fresh=True` on the single rerank example: it always calls the service, while the 22-question run reuses cached results.
 - In `rerank`, the request (one query, the candidate texts inline, the model by ARN) and the result `index` that points back into the candidate list, best first.
 - In `run_question`, the layer stack: each variant is a prefix of the same retrieval, which is what makes the bootstrap comparison *paired*; and in `paired_bootstrap`, resampling questions (not chunks) with replacement.
 
 **Expect:**
-- Quota printed as 25 requests per minute (yours may differ); the four-variant cell takes ≈ 57–61 s. Rerank latency p50 ≈ 205–240 ms, p95 ≈ 225–1,900 ms (higher when others use rerank in the account).
-- Scoreboard (identical in every run): vector MRR 0.80 / nDCG@5 0.82, misses Q05 Q16; BM25 0.83 / 0.84, misses Q08 Q19; hybrid RRF 0.83 / 0.85, misses Q16; **hybrid + rerank 0.93 / 0.95, no misses, Hit@1 0.86**. Latency p50: vector ≈ 300–335 ms, hybrid + rerank ≈ 515–570 ms. $ per 1k queries: vector ≈ $0.003, hybrid + rerank ≈ $2.00.
+- The quota is printed (3 requests per minute in the test account in December 2026, 25 in October; yours may differ). The four-variant cell takes ≈ 1 s with the cache ("0 live calls … 22 from the cache"); without it, about 22 rerank calls at your quota (≈ 1 min at 25 per minute, ≈ 8 min at 3). Rerank latency p50 ≈ 205–285 ms, p95 ≈ 225–1,900 ms (higher when others use rerank in the account).
+- Scoreboard (identical in every run): vector MRR 0.80 / nDCG@5 0.82, misses Q05 Q16; BM25 0.83 / 0.84, misses Q08 Q19; hybrid RRF 0.83 / 0.85, misses Q16; **hybrid + rerank 0.93 / 0.95, no misses, Hit@1 0.86**. Latency p50: vector ≈ 300–340 ms, hybrid + rerank ≈ 515–620 ms. $ per 1k queries: vector ≈ $0.003, hybrid + rerank ≈ $2.00.
 - Bootstrap ΔMRR vs vector: BM25 +0.03 [−0.12, +0.19] and RRF +0.03 [−0.08, +0.14] → "– not distinguishable on 22 questions"; **hybrid + rerank +0.14 [+0.04, +0.25] ✓ better**.
 - Moved questions: 8 of 22; for Q16 the reranked top 3 came from vector ranks [17, 3, 1].
 
-**If it goes wrong:** the cell takes much longer than a minute → something else in your account is using rerank (adaptive retries kick in); the results are still valid. `AccessDeniedException` on rerank → model access for Cohere Rerank 3.5 is missing.
+**If it goes wrong:** the four-variant cell takes minutes → the cache is empty, or you edited a chunk or question so the requests changed; it is pacing live calls to your quota, and the results are still valid. The live example waits → rerank was used in the last minute. `AccessDeniedException` on rerank → model access for Cohere Rerank 3.5 is missing.
 
 **Think about it:** At list price a rerank call costs about 700× a vector query, and its on-demand quota is a few hundred times smaller. Where would you spend it only *some* of the time — and on which signal would you decide?
 More questions in the notebook: did BM25 lose a question that vector search found, and which word explains it? Pool recall caps what any reranker can do — how would you raise it without raising latency?

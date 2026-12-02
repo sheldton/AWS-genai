@@ -5,7 +5,7 @@
 # · **When:** after slide 45 (*Hybrid retrieval strategy implementation cont.*), before slide 46 (*Enterprise knowledge
 # assistant development (1 of 3)*)
 # · **Kernel** MLAIDP (Python 3.12) · your AWS credentials (`AWS_PROFILE` or the default chain), us-east-1
-# · **Runtime** about 1.5 minutes of cell time (one minute of it is the rerank quota) · **Cost per run** about $0.05
+# · **Runtime** about 15 s with the local cache (the first run on a computer is paced to the embedding and rerank quotas and can take 15 minutes) · **Cost per run** about $0.05
 # (almost all of it reranking)
 #
 # **Scenario:** the **AnyCompany Insurance** support desk answers questions about home and motor policies and the
@@ -40,7 +40,7 @@
 # ## §0 Setup
 
 # %%
-import sys, json, math, re, threading, time
+import sys, hashlib, json, math, re, threading, time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
@@ -62,6 +62,7 @@ USD_TITAN_PER_1K_TOKENS = m.PRICES[m.TITAN_EMBED_V2]["in"]
 USD_S3V_PER_QUERY = 2.5 / 1_000_000            # + $/GB processed, negligible at this index size
 USD_RERANK_PER_QUERY = m.RERANK_USD_PER_QUERY  # Cohere Rerank 3.5: one "query" = up to 100 documents
 RERANK_QUOTA_CODE = "L-11512E58"              # "On-demand model inference requests per minute for Cohere Rerank 3.5"
+TITAN_QUOTA_CODE = "L-26C560CE"               # the same quota for Amazon Titan Text Embeddings V2
 
 # %% [markdown]
 # ### §0 Prep — the corpus
@@ -172,17 +173,75 @@ print(structure_chunks(CORPUS[1]["text"])[1])
 # > - `np.sum(v[:-1] * v[1:], axis=1)` — cosine of each sentence with the next; `np.percentile(sim, low_pct)` sets
 # >   the cut-off at the lowest 20 % of those similarities.
 
+#
+# > 💡 **Concept — pace to the quota, cache what you already paid for.** Embeddings and rerank scores are the same for
+# > the same model and input, and both models have small request quotas in many accounts. The next cell adds two
+# > production habits: a **rate limiter** that reads the account's real quota, and a **disk cache** keyed by a hash of
+# > the model and the *full* input — change one character of a chunk and it is a new call. Each entry keeps the
+# > latency **measured when the call was really made**, so the latency columns further down stay real measurements
+# > even when the answer comes from the cache. Delete `notebooks/.m03_cache.jsonl` to measure everything again.
+
+# %%
+class RateLimiter:
+    """Client-side pacing to the account quota: queue here instead of collecting ThrottlingExceptions."""
+    def __init__(self, per_minute: float):
+        self.interval, self.next_at, self.lock = 60 / per_minute, 0.0, threading.Lock()
+    def wait(self):
+        with self.lock:
+            now = time.monotonic()
+            # ▶ KEY: reserve the next slot under the lock, sleep outside it
+            self.next_at = max(self.next_at, now) + self.interval
+            delay = self.next_at - self.interval - now
+        time.sleep(max(0.0, delay))
+
+quotas = m.client("service-quotas")
+# ▶ KEY: pace to the account's applied quota, read from Service Quotas
+RERANK_RPM = quotas.get_service_quota(ServiceCode="bedrock", QuotaCode=RERANK_QUOTA_CODE)["Quota"]["Value"]
+rerank_pacer = RateLimiter(RERANK_RPM * 0.9)                    # keep 10 % headroom for the other users of the account
+titan_pacer = RateLimiter(
+    quotas.get_service_quota(ServiceCode="bedrock", QuotaCode=TITAN_QUOTA_CODE)["Quota"]["Value"] * 0.9)
+
+# %%
+CACHE_FILE, CACHE_LOCK, CALLS = m.HOME / "notebooks" / ".m03_cache.jsonl", threading.Lock(), Counter()
+CACHE = {e["key"]: e for e in map(json.loads, CACHE_FILE.read_text().splitlines())} if CACHE_FILE.exists() else {}
+
+def cached_call(kind: str, request: dict, call, pacer: RateLimiter, fresh: bool = False) -> tuple:
+    """(result, latency in ms when it was really called). fresh=True always makes the live call."""
+    # ▶ KEY: the key covers the model and the complete input, so a changed chunk can never hit a stale entry
+    key = hashlib.sha256(json.dumps([kind, request], sort_keys=True).encode()).hexdigest()
+    if key in CACHE and not fresh:
+        CALLS[f"{kind} cached"] += 1
+        return CACHE[key]["result"], CACHE[key]["ms"]
+    pacer.wait()                                           # ▶ KEY: queueing for quota is NOT counted as latency
+    t0 = time.perf_counter()
+    result = call()
+    entry = {"key": key, "result": result, "ms": (time.perf_counter() - t0) * 1000}
+    with CACHE_LOCK:
+        CALLS[f"{kind} live"] += 1
+        if key not in CACHE:
+            CACHE[key] = entry
+            with CACHE_FILE.open("a") as f:                # append at once: an interrupted run keeps its progress
+                f.write(json.dumps(entry) + "\n")
+    return result, entry["ms"]
+
+print(f"{len(CACHE)} results in the cache · quotas in this account (requests per minute): "
+      f"Cohere Rerank 3.5 {RERANK_RPM:.0f}, Titan embeddings {60 / titan_pacer.interval / 0.9:.0f}")
+
 # %%
 EMBED_TOKENS = Counter()                                   # input tokens per stage, for the cost line
 
-def embed(text: str, stage: str = "ingest") -> np.ndarray:
-    # ▶ KEY: Titan V2 request - choose the vector size, normalise so dot product = cosine
-    r = bedrock.invoke_model(modelId=m.TITAN_EMBED_V2,
-                             body=json.dumps({"inputText": text, "dimensions": DIMS, "normalize": True}))
-    body = json.loads(r["body"].read())
-    # ▶ KEY: the billed tokens come back in the response - meter them per stage
+def embed_timed(text: str, stage: str = "ingest") -> tuple[np.ndarray, float]:
+    request = {"modelId": m.TITAN_EMBED_V2,
+               # ▶ KEY: Titan V2 request - choose the vector size, normalise so dot product = cosine
+               "body": json.dumps({"inputText": text, "dimensions": DIMS, "normalize": True})}
+    body, ms = cached_call("embed", request, lambda: json.loads(bedrock.invoke_model(**request)["body"].read()),
+                           titan_pacer)
+    # ▶ KEY: the billed tokens come back in the response - meter them per stage (what it costs without the cache)
     EMBED_TOKENS[stage] += body["inputTextTokenCount"]
-    return np.array(body["embedding"], dtype=np.float32)
+    return np.array(body["embedding"], dtype=np.float32), ms
+
+def embed(text: str, stage: str = "ingest") -> np.ndarray:
+    return embed_timed(text, stage)[0]
 
 def embed_many(texts: list[str], stage: str = "ingest") -> np.ndarray:
     with ThreadPoolExecutor(4) as pool:                    # ≤ 4 parallel calls in a shared account
@@ -344,14 +403,13 @@ print(f"embedding tokens: {dict(EMBED_TOKENS)}  ->  ${ingest_usd:.5f} for the wh
 CHUNK_BY_KEY = {name: {c["key"]: c for c in cs} for name, cs in CHUNKS.items()}
 
 def vector_search(index: str, question: str, product: str | None = None, top_k: int = POOL) -> tuple[list[str], dict]:
-    t0 = time.perf_counter()
-    qv = embed(question, "queries")
+    qv, embed_ms = embed_timed(question, "queries")       # latency of the real call, also on a cache hit
     t1 = time.perf_counter()
     # ▶ KEY: the metadata filter - only chunks of the customer's product are candidates
     kw = {"filter": {"product": {"$eq": product}}} if product else {}
     r = s3vectors.query_vectors(vectorBucketName=VECTOR_BUCKET, indexName=index, topK=top_k,
                                 queryVector={"float32": qv.tolist()}, returnDistance=True, **kw)
-    ms = {"embed": (t1 - t0) * 1000, "query": (time.perf_counter() - t1) * 1000}
+    ms = {"embed": embed_ms, "query": (time.perf_counter() - t1) * 1000}
     return [v["key"] for v in r["vectors"]], ms
 
 q = "What is my deductible when a window breaks?"
@@ -638,46 +696,30 @@ def rrf(*rankings: list[str], k: int = 60, top_k: int = POOL) -> list[str]:
 # > the **bedrock-agent-runtime** client; Cohere Rerank 3.5 bills per query of up to 100 documents.
 #
 # > 🔑 **Key code**
-# > - `get_service_quota(ServiceCode="bedrock", QuotaCode=...)` reads the account's real limit instead of guessing it.
-# > - `RateLimiter.wait()` reserves the next free slot under a lock and sleeps outside it — threads queue fairly.
+# > - `rerank_pacer` is the `RateLimiter` of §1, set from `get_service_quota(...)`: the account's real limit, not a guess.
+# > - `fresh=True` in the example below always makes a **live** call; the 22-question run reuses cached results.
 # > - `agent_rt.rerank(queries=[...], sources=[INLINE TEXT ...], rerankingConfiguration={... "modelArn": ...})` — the
 # >   request; `results` come back as `index` (into `sources`) + `relevanceScore`, best first.
 
 # %%
-class RateLimiter:
-    """Client-side pacing to the account quota: queue here instead of collecting ThrottlingExceptions."""
-    def __init__(self, per_minute: float):
-        self.interval, self.next_at, self.lock = 60 / per_minute, 0.0, threading.Lock()
-    def wait(self):
-        with self.lock:
-            now = time.monotonic()
-            # ▶ KEY: reserve the next slot under the lock, sleep outside it
-            self.next_at = max(self.next_at, now) + self.interval
-            delay = self.next_at - self.interval - now
-        time.sleep(max(0.0, delay))
-
-quotas = m.client("service-quotas")
-# ▶ KEY: pace to the account's applied quota, read from Service Quotas
-RERANK_RPM = quotas.get_service_quota(ServiceCode="bedrock", QuotaCode=RERANK_QUOTA_CODE)["Quota"]["Value"]
-rerank_pacer = RateLimiter(RERANK_RPM * 0.9)                    # keep 10 % headroom for the other users of the account
 print(f"Cohere Rerank 3.5 on-demand quota in this account: {RERANK_RPM:.0f} requests per minute")
 
-def rerank(question: str, keys: list[str], top_n: int = K) -> tuple[list[str], float]:
-    rerank_pacer.wait()                                          # the queueing time is NOT counted as latency
-    t0 = time.perf_counter()
+def rerank(question: str, keys: list[str], top_n: int = K, fresh: bool = False) -> tuple[list[str], float]:
     # ▶ KEY: the Rerank API - one query, the candidate texts inline, the reranking model by ARN
-    r = agent_rt.rerank(
+    request = dict(
         queries=[{"type": "TEXT", "textQuery": {"text": question}}],
         sources=[{"type": "INLINE", "inlineDocumentSource": {
                      "type": "TEXT", "textDocument": {"text": CHUNK_BY_KEY[INDEX][k]["text"]}}} for k in keys],
         rerankingConfiguration={"type": "BEDROCK_RERANKING_MODEL", "bedrockRerankingConfiguration": {
             "numberOfResults": top_n, "modelConfiguration": {"modelArn": m.COHERE_RERANK}}})
+    results, ms = cached_call("rerank", request, lambda: agent_rt.rerank(**request)["results"], rerank_pacer, fresh)
     # ▶ KEY: results point back into `sources` by index, best first
-    return [keys[x["index"]] for x in r["results"]], (time.perf_counter() - t0) * 1000
+    return [keys[x["index"]] for x in results], ms
 
 keys, _ = vector_search(INDEX, GOLDEN[15][1], "home")
-top, ms = rerank(GOLDEN[15][1], keys)
-print(f"{GOLDEN[15][1]}\nreranked top 3 came from vector ranks {[keys.index(k) + 1 for k in top[:3]]}")
+top, ms = rerank(GOLDEN[15][1], keys, fresh=True)           # always a live call: see the API work
+print(f"{GOLDEN[15][1]}\nreranked top 3 came from vector ranks {[keys.index(k) + 1 for k in top[:3]]}"
+      f"  (live call, {ms:.0f} ms)")
 
 # %% [markdown]
 # ### Four variants, same questions, one cell
@@ -689,7 +731,8 @@ print(f"{GOLDEN[15][1]}\nreranked top 3 came from vector ranks {[keys.index(k) +
 # > kw)` → `rerank(question, hyb)`. Every variant is a prefix of that stack, so all four are scored on exactly the same
 # > retrieval for each question (a paired comparison), and the latency of a variant is the sum of its layers.
 #
-# > ⏱️ This cell prints nothing for about a minute: 22 rerank calls paced to the account's rerank quota.
+# > ⏱️ Seconds when the results are cached. The **first** run on a computer makes 22 live rerank calls paced to the
+# > account's rerank quota: about a minute at 25 requests per minute, over 8 minutes at 3.
 
 # %%
 def run_question(q) -> dict:
@@ -705,15 +748,15 @@ def run_question(q) -> dict:
                    "hybrid + rerank": vec_ms + bm_ms + rr_ms},
             "rerank ms": rr_ms}
 
-t0 = time.time()
+t0, before = time.time(), Counter(CALLS)
 with ThreadPoolExecutor(4) as pool:
     RUNS = dict(zip([q[0] for q in GOLDEN], pool.map(run_question, GOLDEN)))
 VARIANTS = list(RUNS["Q01"]["ranked"])
 print(f"{len(GOLDEN)} questions × {len(VARIANTS)} variants in {time.time() - t0:.0f} s "
-      f"({len(GOLDEN)} rerank calls paced to {RERANK_RPM * 0.9:.1f}/min - the quota, not the service, "
-      "sets this cell's time)")
+      f"(rerank: {CALLS['rerank live'] - before['rerank live']} live calls, paced to {RERANK_RPM * 0.9:.1f}/min, and "
+      f"{CALLS['rerank cached'] - before['rerank cached']} from the cache)")
 print(f"rerank latency p50 {np.percentile([r['rerank ms'] for r in RUNS.values()], 50):.0f} ms, "
-      f"p95 {np.percentile([r['rerank ms'] for r in RUNS.values()], 95):.0f} ms (queueing excluded)")
+      f"p95 {np.percentile([r['rerank ms'] for r in RUNS.values()], 95):.0f} ms (as measured on the live calls, queueing excluded)")
 
 # %% [markdown]
 # The scoreboard: the same metrics as §3 for each variant, plus the recall of the candidate pool, latency and price.
