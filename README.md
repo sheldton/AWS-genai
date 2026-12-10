@@ -1,6 +1,7 @@
 # Advanced Generative AI Development on AWS: companion demos
 
-Ten hands-on demos, one for each content module (1–10) of the course **Advanced Generative AI Development on AWS**.
+Ten hands-on demos, one for each content module (1–10) of the course **Advanced Generative AI Development on AWS**,
+plus a capstone for the wrap-up (module 11).
 They follow one fictional company, **AnyCompany Insurance**, through its support desk, claims and underwriting, and
 they are written for developers who already know the basics: the Python is the content. Every AWS call a demo is about
 is written out in a notebook cell — boto3, [Strands Agents](https://strandsagents.com) and one CloudFormation template —
@@ -15,7 +16,7 @@ Each module comes in two forms:
 >   course. Slide numbers in the guides refer to the course deck of that module.
 > - **All data is fictional**: AnyCompany Insurance, its customers, policies, claims, calls and documents.
 > - The notebooks were run end to end in **us-east-1 in October 2026**, and modules 1, 3 and 8 again in December 2026
->   after the test account's quotas were lowered; the values under "Expect" in the guides are ranges from those runs. Models are not deterministic — your numbers will differ, and some ✗ marks in the outputs
+>   after the test account's quotas were lowered; the module 11 capstone was added and run in December 2026; the values under "Expect" in the guides are ranges from those runs. Models are not deterministic — your numbers will differ, and some ✗ marks in the outputs
 >   are the finding a demo is about (the guides say which). Console page and button names were not clicked through
 >   one by one (the state behind each step was checked through the API), so a label may differ from what you see.
 > - The demos create real resources in your account and cost money (cents per run; see each guide). Use a **sandbox
@@ -35,6 +36,7 @@ Each module comes in two forms:
 | 8 Observability | Seeing quality, not just uptime | Model invocation logging with request metadata, Logs Insights from code, a quality metric and alarm, a dashboard, an agent trace reconciled with the log | [DEMO_M08](M08_Observability/DEMO_M08.md) | [M08](notebooks/M08_seeing_quality.ipynb) |
 | 9 Testing | Testing what cannot be asserted | Unit tests, an LLM judge calibrated against human labels (Cohen's kappa), position and verbosity bias, a bootstrap release gate, Amazon Bedrock Evaluations jobs | [DEMO_M09](M09_Testing/DEMO_M09.md) | [M09](notebooks/M09_testing_what_cannot_be_asserted.ipynb) |
 | 10 Integration | An enterprise GenAI API | A CloudFormation stack: API Gateway usage plans per tenant, async jobs on SQS with a capped worker and DLQ, DynamoDB, a guardrail, application inference profiles with ABAC | [DEMO_M10](M10_Integration/DEMO_M10.md) | [M10](notebooks/M10_enterprise_genai_api.ipynb) |
+| 11 Capstone | One request through an end-to-end agentic application | A claims assistant on AgentCore Runtime behind a Cognito JWT, using Prompt Management, Guardrails, Memory, a vision call, a Strands loop with prompt caching on an application inference profile, a Knowledge Base on S3 Vectors, Code Interpreter, a Gateway with Lambda and OpenAPI targets, an API key in AgentCore Identity and a Cedar policy; the request followed hop by hop, in the trace and in the gateway's policy log; AgentCore Evaluations and cost per request | [DEMO_M11](M11_EndToEnd/DEMO_M11.md) | [M11](notebooks/M11_end_to_end_agent.ipynb) |
 
 The modules are independent. `notebooks/executed/` holds a copy of every notebook with the outputs of a test run, so
 you can read a demo without running it.
@@ -65,7 +67,8 @@ git clone https://github.com/sheldton/AWS-genai.git && cd AWS-genai
 Each notebook creates what it needs in **§0** (it reuses resources with the same name if they exist) and deletes
 everything in its **Cleanup** section at the end. A few take time in §0: module 5 (≈ 4–5 min, AgentCore Memory),
 module 9 (starts two evaluation jobs that need 10–30 min — run §0 first, the rest later), module 10 (≈ 3½ min,
-CloudFormation stack). Small on-demand quotas slow some cells down: the notebooks pace or repeat throttled calls
+CloudFormation stack), module 11 (≈ 8 min: AgentCore Memory and Runtime; it also needs CloudWatch Transaction Search
+turned on — §0 checks it). Small on-demand quotas slow some cells down: the notebooks pace or repeat throttled calls
 rather than fail, and module 3's first run can take up to about 15 minutes (it caches its results for the next run). If you want to do Part 2 in the console after Part 1, run every cell **above** Cleanup instead of
 *Run All*, and run the cleanup afterwards.
 
@@ -75,7 +78,7 @@ Run a whole notebook from the terminal (including the cleanup) and see the slow 
 .venv/bin/python tools/run.py M03
 ```
 
-After you are done, check that nothing is left (it lists anything named `mlaidp2` in 24 services and the logging
+After you are done, check that nothing is left (it lists anything named `mlaidp2` in 28 services and the logging
 setting; it never deletes):
 
 ```bash
@@ -88,7 +91,7 @@ setting; it never deletes):
 |---|---|
 | `MNN_*/DEMO_MNN.md` | the guide of each module: Part 1 (notebook) and Part 2 (console) |
 | `notebooks/` | the notebooks; `executed/` holds the outputs of a test run |
-| `src/` | notebook sources in [jupytext](https://jupytext.readthedocs.io) percent format (`tools/build.py` writes `notebooks/`), and the M10 CloudFormation template |
+| `src/` | notebook sources in [jupytext](https://jupytext.readthedocs.io) percent format (`tools/build.py` writes `notebooks/`), the M10 CloudFormation template, and the M11 agent (`src/m11_agent/`) that §0 deploys to AgentCore Runtime |
 | `common/mlaidp.py` | plumbing only: session and retries, model ids and prices, table display, cleanup helpers |
 | `tools/` | `build.py`, `run.py`, `show_outputs.py`, `sweep.py` |
 | `assets/` | fictional documents, claim forms, call audio and data used by the notebooks |

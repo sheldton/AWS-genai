@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 300" font-family="Helvetica, Arial, sans-serif">
+  <rect width="960" height="300" fill="#ffffff"/>
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#232f3e"/></marker></defs>
+  <text x="20" y="30" font-size="18" font-weight="bold" fill="#232f3e">M11 at a glance — one request, every component, then read it back</text>
+  <g font-size="12">
+    <rect x="20" y="55" width="210" height="220" rx="10" fill="#f1f8fd" stroke="#0073bb"/>
+    <text x="35" y="80" font-size="14" font-weight="bold" fill="#0073bb">§0–§2 Build and ask</text>
+    <text x="35" y="104">15 resources, one prep cell each</text>
+    <text x="35" y="124">Dana signs in (Cognito JWT)</text>
+    <text x="35" y="144">one HTTPS POST + a photo</text>
+    <text x="35" y="164">answer + the agent's journey:</text>
+    <text x="35" y="184">≈ 20 hops, ≈ 15 s</text>
+    <text x="35" y="252" fill="#0073bb">output: payout, claim id, booking</text>
+    <line x1="230" y1="165" x2="250" y2="165" stroke="#232f3e" marker-end="url(#a)"/>
+
+    <rect x="252" y="55" width="210" height="220" rx="10" fill="#fafafa" stroke="#232f3e"/>
+    <text x="267" y="80" font-size="14" font-weight="bold" fill="#232f3e">§3 The trace</text>
+    <text x="267" y="104">aws/spans by trace id</text>
+    <text x="267" y="124">≈ 50 spans: SDK calls, model</text>
+    <text x="267" y="144">calls, tools, MCP calls</text>
+    <text x="267" y="164">journey vs trace: every</text>
+    <text x="267" y="184">component must appear</text>
+    <text x="267" y="252" fill="#232f3e">output: 7 ✓ checks</text>
+    <line x1="462" y1="165" x2="482" y2="165" stroke="#232f3e" marker-end="url(#a)"/>
+
+    <rect x="484" y="55" width="220" height="220" rx="10" fill="#fdecea" stroke="#d13212"/>
+    <text x="499" y="80" font-size="14" font-weight="bold" fill="#d13212">§4 Where the path stops</text>
+    <text x="499" y="104">4a forged token → Runtime 401</text>
+    <text x="499" y="124">4b 8,800 USD payout → Cedar</text>
+    <text x="499" y="144">   DENY, agent explains</text>
+    <text x="499" y="164">4c prompt attack → guardrail,</text>
+    <text x="499" y="184">   3 hops, no tokens</text>
+    <text x="499" y="252" fill="#d13212">output: decisions by trace id</text>
+    <line x1="704" y1="165" x2="724" y2="165" stroke="#232f3e" marker-end="url(#a)"/>
+
+    <rect x="726" y="55" width="214" height="220" rx="10" fill="#fff7ec" stroke="#ff9900"/>
+    <text x="741" y="80" font-size="14" font-weight="bold" fill="#c66c00">§5–§7 Run it well</text>
+    <text x="741" y="104">§5 prompt caching per</text>
+    <text x="741" y="124">   model call in the loop</text>
+    <text x="741" y="144">§6 AgentCore Evaluations:</text>
+    <text x="741" y="164">   goal, trajectory, params</text>
+    <text x="741" y="184">§7 cost of one request</text>
+    <text x="741" y="252" fill="#c66c00">output: ≈ 1 cent per request</text>
+  </g>
+</svg>

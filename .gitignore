@@ -4,3 +4,4 @@ __pycache__/
 .DS_Store
 .ipynb_checkpoints/
 notebooks/.run_id_*
+notebooks/.m11_secrets.json
